@@ -32,7 +32,7 @@ from urllib.parse import quote
 
 sys.dont_write_bytecode = True
 from comune import (CACHE, LINGUA, LINGUE, MESI, T, carta_europa, codice_gbif, europa, foto_viste, galleria, immagine, istogramma, disegna, mosaico, lancia, link,  # noqa: E402,F401
-                    mostra_foto, riga, scarica, scelta_foto, stampa_europa, stampa_tasti, stampa_wikipedia, titolo, traduzioni, vista_genere, wikipedia)
+                    mostra_foto, pulito, riga, scarica, scelta_foto, stampa_europa, stampa_tasti, stampa_wikipedia, titolo, traduzioni, vista_genere, wikipedia)
 
 DATI = os.path.expanduser("~/Progetti/2026_Flora-Paesaggio/sito/dati/")
 PROGETTI = os.path.expanduser(os.environ.get("FLORA_PROGETTI") or "~/Progetti")     # dove stanno le palette
@@ -403,7 +403,7 @@ def trova_luogo(d, nome):
         with urllib.request.urlopen(urllib.request.Request(
                 f"https://photon.komoot.io/api/?q={quote(nome)}&limit=1&bbox=-5.35,35,18.7,51.3",
                 headers={"User-Agent": "flora-terminale/1.0"}), timeout=15) as r:
-            f = json.load(r)["features"]
+            f = pulito(json.load(r)["features"])
     except (OSError, ValueError, KeyError) as e:
         sys.exit(f"Ricerca del luogo non riuscita: {e}")
     if not f:

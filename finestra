@@ -110,7 +110,8 @@ class Elenco(QAbstractListModel):
     def data(self, i, ruolo):
         if ruolo in (Qt.DisplayRole, Qt.ToolTipRole):
             r = self.viste[i.row()]
-            return ("★ " if r["k"] in self.segnate else "") + r["testo"]
+            testo = ("★ " if r["k"] in self.segnate else "") + r["testo"]
+            return testo if ruolo == Qt.DisplayRole else f"<span>{html.escape(testo)}</span>"
 
     def filtra(self, parole):
         self.beginResetModel()
@@ -199,6 +200,7 @@ class Finestra(QWidget):
         self.lista.setModel(self.modello)
         self.miniature, self.didascalia = Miniature(), QLabel(wordWrap=True)
         self.didascalia.setEnabled(False)
+        self.didascalia.setTextFormat(Qt.PlainText)
         self.lingua = QComboBox(toolTip=T("Lingua"))
         for x, nome in LINGUE.items():
             self.lingua.addItem(nome, x)
@@ -426,7 +428,7 @@ class Finestra(QWidget):
         self.miniature.setVisible(len(foto) > 1)
         for i, (indirizzo, chi) in enumerate(foto):
             voce = QListWidgetItem()
-            voce.setToolTip(chi)
+            voce.setToolTip(f"<span>{html.escape(chi)}</span>")       # testo di estranei: mai interpretato come HTML
             self.miniature.addItem(voce)
             QThreadPool.globalInstance().start(lambda i=i, x=indirizzo: k == self.turno and self.miniatura_pronta.emit(k, i, immagine(x, "piccola") or ""))
         if foto:

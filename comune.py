@@ -137,6 +137,15 @@ def scarica(url, file, attesa=12):
     os.replace(tmp, file)
 
 
+def pulito(v):
+    """Toglie i caratteri di controllo dai testi arrivati dalla rete: nel terminale sarebbero comandi."""
+    if isinstance(v, str):
+        return "".join(c if c.isprintable() or c == "\n" else " " for c in v)
+    if isinstance(v, list):
+        return [pulito(x) for x in v]
+    return {k: pulito(x) for k, x in v.items()} if isinstance(v, dict) else v
+
+
 def conserva(url, giorni=90):
     """Una risposta JSON, dalla copia locale se non è troppo vecchia. Errori di rete: OSError."""
     file = f"{CACHE}{sha1(url.encode()).hexdigest()[:20]}.json"
@@ -147,7 +156,7 @@ def conserva(url, giorni=90):
             if not os.path.exists(file):
                 raise
     with open(file, encoding="utf-8") as f:
-        return json.load(f)
+        return pulito(json.load(f))
 
 
 # --- foto ----------------------------------------------------------------
@@ -182,7 +191,7 @@ def crediti(nome):
         m = m["query"]["pages"][0]["imageinfo"][0]["extmetadata"]
         chi, licenza = (" ".join(html.unescape(re.sub(r"<[^>]+>", " ", m.get(c, {}).get("value", ""))).split())
                         for c in ("Artist", "LicenseShortName"))
-        return f"{chi[:80] or 'Wikimedia Commons'} ({licenza})"
+        return pulito(f"{chi[:80] or 'Wikimedia Commons'} ({licenza})")
     except (OSError, ValueError, KeyError, IndexError):
         return "Wikimedia Commons"
 
@@ -357,7 +366,7 @@ def wikipedia(latino):
                     with open(file, "w") as f:
                         f.write("{}")          # voce inesistente: non richiederla ogni volta
             with open(file, encoding="utf-8") as f:
-                v = json.load(f)
+                v = pulito(json.load(f))
         except (OSError, ValueError):
             continue
         if v.get("type") == "standard" and v.get("extract"):
