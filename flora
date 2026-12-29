@@ -5,7 +5,7 @@ uso: flora [nome italiano, francese o latino]
      flora -l Lecce leccio     dice anche se la pianta regge il clima di quel luogo, oggi e nel 2050
      flora --lingua fr         in francese (o en, inglese)
      flora -g                  in una finestra, con la foto grande
-Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-N: altra foto · Ctrl-T: foto del genere · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
+Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-N: altre foto · Ctrl-T: foto del genere · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
 Si cerca anche per genere (Quercus) o famiglia (Fagaceae).
 Ctrl-G: specie dello stesso genere · Ctrl-S: della stessa famiglia · Ctrl-U: ricomincia
 Tab: segna più piante · Ctrl-V: le vede insieme (foto, fioriture, altezze, terreno) · Ctrl-P: palette con le piante segnate (sito o CSV in un progetto)
@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 sys.dont_write_bytecode = True
-from comune import (CACHE, LINGUA, LINGUE, MESI, T, carta_europa, codice_gbif, europa, foto_viste, galleria, immagine, istogramma, disegna, mosaico, lancia, link,  # noqa: E402,F401
+from comune import (CACHE, LINGUA, LINGUE, MESI, T, carta_europa, codice_gbif, europa, foto_viste, galleria, gruppo_foto, immagine, istogramma, disegna, mosaico, lancia, link,  # noqa: E402,F401
                     mostra_foto, pulito, riga, scarica, scelta_foto, stampa_europa, stampa_tasti, stampa_wikipedia, titolo, traduzioni, vista_genere, wikipedia)
 
 DATI = os.path.expanduser("~/Progetti/2026_Flora-Paesaggio/sito/dati/")
@@ -300,8 +300,9 @@ def dati():
             e = json.load(f)
     except (OSError, ValueError):
         e = {"nomi": {}, "specie": []}
-    d["nomi"], note = e["nomi"], {s[0] for s in d["specie"]}
-    d["specie"] += [[lat, "", fam, "?", -1, -1, -1, -1, -1, -gbif, "", -1] for lat, fam, gbif in e["specie"] if lat not in note]
+    d["nomi"], note = e["nomi"], {s[0].replace(" x ", " ") for s in d["specie"]} | set(d["alt"].values())
+    d["specie"] += [[lat, "", fam, "?", -1, -1, -1, -1, -1, -gbif, "", -1] for lat, fam, gbif in e["specie"]
+                    if lat.replace("×", "").replace("  ", " ") not in note]
     return d
 
 
@@ -736,7 +737,7 @@ def apri(d, cosa, k):
         dest = f"{SITO}{s[9]}" if s[3] != "?" else f"https://www.gbif.org/species/{-s[9]}"
     elif cosa == "foto":
         g = foto_viste(k, s[0], ph and ph[0], ph and ph[1])
-        dest = g and immagine(g[scelta_foto(k) % len(g)][0], "grande")
+        dest = g and gruppo_foto(k, g, "grande")[0]
     elif cosa == "rhs":
         dest = rhs(s[0])[0]
     else:
@@ -752,9 +753,9 @@ Ctrl-W: pagina di Wikipedia
 Ctrl-R: scheda RHS
 Ctrl-O: altre schede: scegli quale aprire
 
-Ctrl-N: foto successiva
+Ctrl-N: altre tre foto
 Ctrl-T: foto del genere, una per specie; di nuovo per tornare
-Ctrl-F: apre la foto grande
+Ctrl-F: apre le foto in grande
 
 Ctrl-G: tutte le specie del genere
 Ctrl-S: tutte le specie della famiglia

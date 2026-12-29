@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from hashlib import sha1
 from urllib.parse import quote
@@ -89,8 +90,11 @@ specie/genere | espèce/genre | species/genus
 Invio: apri | Entrée : ouvrir | Enter: open
 Tasti | Raccourcis | Keys
 ?: tasti | ? : raccourcis | ?: keys
+altre foto | autres photos | more photos
+altre tre foto | trois autres photos | three more photos
 foto successiva | photo suivante | next photo
 foto del genere, una per specie; di nuovo per tornare | photos du genre, une par espèce ; encore pour revenir | genus photos, one per species; again to go back
+apre le foto in grande | ouvre les photos en grand | opens the photos full size
 apre la foto grande | ouvre la grande photo | opens the large photo
 tutte le specie del genere | toutes les espèces du genre | all species of the genus
 tutte le specie della famiglia | toutes les espèces de la famille | all species of the family
@@ -282,18 +286,18 @@ def foto_viste(k, latino, *resto):
     return vista_genere(k) and galleria_genere(latino.split()[0]) or galleria(latino, *resto)
 
 
-def mosaico(voci):
+def mosaico(voci, lato="360x270", taglia=True):
     """Un'immagine sola con le foto affiancate e il nome sotto; voci = [(nome, file)]. None se manca ImageMagick."""
     voci = [(n, f) for n, f in voci if f][:24]
     if not voci or not shutil.which("montage"):
         return None
-    file = f"{CACHE}mosaico-{sha1(repr(voci).encode()).hexdigest()[:16]}.jpg"
+    file = f"{CACHE}mosaico-{sha1(repr((voci, lato, taglia)).encode()).hexdigest()[:16]}.jpg"
     if not os.path.exists(file):
         n = len(voci)
         colonne = n if n < 4 else 3 if n in (5, 6, 9) else 4 if n <= 12 else 6
         subprocess.run(["montage", "-limit", "memory", "256MiB", "-limit", "map", "512MiB", "-background", "white", "-pointsize", "20",
-                        *(x for nome, f in voci for x in ("-label", nome.replace("%", "%%"), f)),
-                        "-resize", "360x270^", "-gravity", "center", "-extent", "360x270", "-geometry", "+6+6", "-tile", f"{colonne}x", file],
+                        *(x for nome, f in voci for x in ((("-label", nome.replace("%", "%%")) if nome else ()) + (f,))),
+                        *(["-resize", lato + "^", "-gravity", "center", "-extent", lato] if taglia else ["-resize", lato]), "-geometry", "+6+6", "-tile", f"{colonne}x", file],
                        stderr=subprocess.DEVNULL)
     return file if os.path.exists(file) else None
 
@@ -321,7 +325,7 @@ def disegna(file, colonne, righe):
         # stream: fzf ridisegna il riquadro più volte e rimanda ogni volta l'immagine intera;
         # con «memory» il terminale può leggerla solo la prima volta, poi sparisce.
         # Un numero fisso per foto evita che due anteprime vicine si cancellino a vicenda.
-        numero = int(os.path.basename(file)[:6], 16) or 1
+        numero = int(sha1(os.path.basename(file).encode()).hexdigest()[:6], 16) or 1
         out = subprocess.run(["kitten", "icat", "--transfer-mode=stream", f"--image-id={numero}", "--unicode-placeholder", "--stdin=no",
                               "--align=left", f"--place={dim}@0x0", file],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
@@ -333,23 +337,36 @@ def disegna(file, colonne, righe):
     sys.stdout.flush()
 
 
+def gruppo_foto(k, foto, misura="media"):
+    """(immagine, voci, numero della prima): tre foto affiancate, o una se manca ImageMagick."""
+    n = 3 if shutil.which("montage") else 1
+    inizio = scelta_foto(k) % max(1, -(-len(foto) // n)) * n
+    voci = foto[inizio:inizio + n]
+    with ThreadPoolExecutor(3) as rete:
+        file = [f for f in rete.map(lambda x: immagine(x[0], misura), voci) if f]
+    if len(file) < 2:
+        return (file or [None])[0], voci, inizio
+    lato = "1000x1000" if misura == "grande" else "360x270"
+    return mosaico([("", f) for f in file], lato, misura != "grande") or file[0], voci, inizio
+
+
 def mostra_foto(k, f_galleria):
-    """La foto scelta con i suoi crediti; f_galleria è il Future di galleria()."""
+    """Tre foto affiancate con i loro crediti; f_galleria è il Future di galleria()."""
     if os.environ.get("SENZA_FOTO"):                           # la finestra le mostra da sé
         return
     larga, alta = (int(os.environ.get(f"FZF_PREVIEW_{x}", y)) for x, y in (("COLUMNS", 80), ("LINES", 40)))
     if not (foto := f_galleria.result()):
         return
-    i = scelta_foto(k) % len(foto)
-    if file := immagine(foto[i][0]):
-        disegna(file, min(larga, 70), max(8, min(18, alta // 2)))
-        conto = f"  {i + 1}/{len(foto)} · Ctrl-N: {T('altra foto')} · Ctrl-T: {T('specie/genere')}" if len(foto) > 1 else ""
-        print(f"\033[2m{foto[i][1]}{conto}\033[0m")
+    file, voci, inizio = gruppo_foto(k, foto)
+    if file:
+        disegna(file, min(larga, 130 if len(voci) > 1 else 70), max(8, min(18, alta // 2)))
+        fine = inizio + len(voci)
+        conto = f"{inizio + 1}–{fine}/{len(foto)}" if len(voci) > 1 else f"{fine}/{len(foto)}"
+        tasti = f" · Ctrl-N: {T('altre foto')} · Ctrl-T: {T('specie/genere')}" if len(foto) > 1 else ""
+        print("\033[2m" + "\n".join(chi for _, chi in voci) + f"\n{conto}{tasti}\033[0m", flush=True)
     else:
-        print(f"\033[2m{T('(foto non raggiungibile)')}\033[0m")
+        print(f"\033[2m{T('(foto non raggiungibile)')}\033[0m", flush=True)
 
-
-# --- Wikipedia -----------------------------------------------------------
 
 def wikipedia(latino):
     """(lingua, riassunto, indirizzo): nella lingua scelta, altrimenti in un'altra."""

@@ -8,7 +8,7 @@ tags:
 
 # flora
 
-[Flora2050](https://flora2050.github.io/?lang=it) nel terminale: cerchi una pianta di Francia o Italia per nome italiano, francese o latino e ne leggi la scheda, con foto, fioritura, esposizione, terreno, carta di diffusione in Francia, Italia ed Europa, clima 2050 e vivai *Végétal local*.
+[Flora2050](https://flora2050.github.io/?lang=it) nel terminale: cerchi una pianta d'Europa per nome italiano, francese, inglese o latino e ne leggi la scheda, con foto, fioritura, esposizione, terreno, carta di diffusione in Francia, Italia ed Europa, clima 2050 e vivai *Végétal local*.
 
 ```
 flora leccio
@@ -28,7 +28,7 @@ mkdir -p ~/.local/bin
 ln -s "$PWD/flora-terminale/flora" "$PWD/flora-terminale/palette" ~/.local/bin/
 ```
 
-Il mosaico delle piante segnate usa ImageMagick, se c'è. La finestra (`flora -g`) richiede anche [PySide6](https://pypi.org/project/PySide6/).
+Per vedere più foto affiancate serve ImageMagick. La finestra (`flora -g`) richiede anche [PySide6](https://pypi.org/project/PySide6/).
 
 La cartella `~/.local/bin` deve essere nel `PATH`.
 
@@ -39,7 +39,7 @@ La cartella `~/.local/bin` deve essere nel `PATH`.
 | Tasto | Che cosa fa |
 |---|---|
 | Invio | scheda sul sito |
-| Ctrl-N | foto successiva (di solito ce ne sono una trentina) |
+| Ctrl-N | altre tre foto (di solito ce ne sono una trentina) |
 | Ctrl-T | foto del genere, una per specie |
 | Ctrl-F | foto grande |
 | Ctrl-O | altre schede (RHS, INPN, Floriscope…) |
@@ -56,10 +56,12 @@ Italiano, francese e inglese. Il programma segue la lingua del sistema; `flora -
 
 ## Dati
 
+Le piante sono circa 46.000. Quelle di Francia e Italia (9.500) hanno la scheda completa; le altre hanno foto, nomi, diffusione e Wikipedia.
+
 Al primo avvio il programma scarica i dati da Flora2050 (circa 6 MB) e li rinnova ogni 30 giorni. Restano in `~/.cache/flora`, con le foto e le descrizioni già viste.
 
 Le palette si salvano nelle sottocartelle di `~/Progetti`. Per usare un'altra cartella: `export FLORA_PROGETTI=~/Documenti/Giardini`.
 
-Con `-l`, il nome del luogo viene cercato tramite il servizio [Photon](https://photon.komoot.io/). Le fonti botaniche sono elencate su [Flora2050](https://flora2050.github.io/); le foto vengono da Wikimedia Commons e iNaturalist, con autore e licenza sotto ogni immagine, i testi da Wikipedia, la diffusione in Europa da GBIF, i nomi comuni che mancano da iNaturalist (`europa.json`).
+Con `-l`, il nome del luogo viene cercato tramite il servizio [Photon](https://photon.komoot.io/). Le fonti botaniche sono elencate su [Flora2050](https://flora2050.github.io/); le foto vengono da Wikimedia Commons e iNaturalist, con autore e licenza sotto ogni immagine, i testi da Wikipedia, la diffusione in Europa da GBIF (elenco delle specie: [10.15468/dl.h5rxpj](https://doi.org/10.15468/dl.h5rxpj)), i nomi comuni che mancano da iNaturalist (`europa.json`).
 
 Roberto dell'Orco, 2026.
