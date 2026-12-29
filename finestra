@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""La finestra di flora e funga: ricerca, foto grande e scheda.
+
+uso: flora -g    funga -g     (accettano anche le altre opzioni: flora -g -l Lecce)
+Si cerca per nome, genere o famiglia. Ctrl-F: torna alla ricerca · ↑ ↓: scorre l'elenco
+Ctrl-G: stesso genere · Ctrl-S: stessa famiglia · Esc: svuota la ricerca, poi chiude
+
+Riceve il percorso del programma e ne riusa elenco, schede e foto. Serve PySide6.
+"""
+import html
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+
+try:
+    from PySide6.QtCore import QAbstractListModel, QProcess, QProcessEnvironment, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+    from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QKeySequence, QPixmap, QShortcut
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QListView, QPushButton, QSizePolicy, QSplitter,
+                                   QTextBrowser, QVBoxLayout, QWidget)
+except ImportError:
+    sys.exit("La finestra richiede PySide6 (su Arch: pacchetto pyside6).")
+
+CODICI = re.compile(r"\033\[([\d;]*)m|\033\]8;;(.*?)\033\\")
+
+
+def in_html(testo, scuro):
+    """Traduce i colori del terminale: grassetto, corsivo, tenue, colori e collegamenti."""
+    colori = ({"31": "#ff7b72", "32": "#7ee787", "33": "#e3b341", "36": "#76d9e6"} if scuro
+              else {"31": "#b3261e", "32": "#1a6b34", "33": "#8a5a00", "36": "#0b6b7a"})
+    tenue = "#9a9a9a" if scuro else "#6b6b6b"
+    stile, out, pos, aperto = {}, [], 0, False
+
+    def scrivi(t):
+        if t:
+            css = ";".join(f"{k}:{v}" for k, v in stile.items())
+            t = html.escape(t)
+            out.append(f'<span style="{css}">{t}</span>' if css else t)
+    for m in CODICI.finditer(testo):
+        scrivi(testo[pos:m.start()])
+        pos = m.end()
+        if m[2] is not None:
+            out.append("</a>" if aperto else "")
+            aperto = bool(m[2])
+            out.append(f'<a href="{html.escape(m[2])}">' if aperto else "")
+            continue
+        n = (m[1] or "0").split(";")
+        while n:
+            c = n.pop(0)
+            if c in ("", "0"):
+                stile.clear()
+            elif c == "1":
+                stile["font-weight"] = "bold"
+            elif c == "2":
+                stile["color"] = tenue
+            elif c == "3":
+                stile["font-style"] = "italic"
+            elif c in colori:
+                stile["color"] = colori[c]
+            elif c == "97":
+                stile["color"] = "#ffffff"
+            elif c == "41":
+                stile["background-color"] = "#b3261e"
+            elif c == "38" and n[:1] == ["2"]:
+                stile["color"] = f"rgb({','.join(n[1:4])})"
+                n = n[4:]
+    scrivi(testo[pos:])
+    return "".join(out) + ("</a>" if aperto else "")
+
+
+class Elenco(QAbstractListModel):
+    def __init__(self, righe):
+        super().__init__()
+        self.tutte, self.viste = righe, righe
+
+    def rowCount(self, _=None):
+        return len(self.viste)
+
+    def data(self, i, ruolo):
+        if ruolo in (Qt.DisplayRole, Qt.ToolTipRole):
+            return self.viste[i.row()]["testo"]
+
+    def filtra(self, parole):
+        self.beginResetModel()
+        # «^Quercus» = comincia così, come in fzf
+        self.viste = [r for r in self.tutte if all(r["cerca"].startswith(p[1:]) if p[0] == "^" else p in r["cerca"] for p in parole)]
+        self.endResetModel()
+
+
+class Foto(QLabel):
+    """La foto prende lo spazio che c'è, senza deformarsi."""
+    def __init__(self):
+        super().__init__(alignment=Qt.AlignCenter)
+        self.originale = None
+        self.setMinimumHeight(120)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+
+    def mostra(self, file):
+        self.originale = QPixmap(file) if file else None
+        self.setText("" if file else "nessuna foto")
+        self.adatta()
+
+    def adatta(self):
+        if self.originale and not self.originale.isNull():
+            d = self.devicePixelRatio()
+            p = self.originale.scaled(self.size() * d, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            p.setDevicePixelRatio(d)
+            self.setPixmap(p)
+
+    def resizeEvent(self, _):
+        self.adatta()
+
+
+class Finestra(QWidget):
+    foto_pronta = Signal(str, str)
+
+    def __init__(self, programma, opzioni):
+        super().__init__()
+        self.programma, self.nome = programma, os.path.basename(programma)
+        caricatore = SourceFileLoader("programma", programma)
+        self.modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader("programma", caricatore))
+        sys.dont_write_bytecode = True
+        caricatore.exec_module(self.modulo)
+        r = subprocess.run([programma, "--righe", *opzioni], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(r.stderr.strip() or "Elenco non disponibile.")
+        self.ambiente, righe = QProcessEnvironment.systemEnvironment(), []
+        for x in r.stdout.splitlines():
+            campi = x.split("\t")
+            if campi[0] == "luogo":
+                self.ambiente.insert("FLORA_LUOGO", campi[1])
+            elif len(campi) == 4:
+                testo = CODICI.sub("", campi[1])
+                righe.append({"k": campi[0], "testo": testo, "cerca": testo.lstrip("☠+ ").lower(), "genere": campi[2], "famiglia": campi[3]})
+        self.dati = self.modulo.carica("base.json") if self.nome == "flora" else self.modulo.carica()
+        self.k, self.processo, self.attesi = None, None, {}
+
+        self.setWindowTitle(self.nome.capitalize())
+        self.resize(1180, 820)
+        self.cerca = QLineEdit(placeholderText="Nome, genere o famiglia…", clearButtonEnabled=True)
+        self.conto = QLabel()
+        self.modello, self.lista = Elenco(righe), QListView(uniformItemSizes=True, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
+        self.lista.setModel(self.modello)
+        self.foto, self.scheda = Foto(), QTextBrowser(openExternalLinks=True)
+        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        self.scheda.setFont(mono)
+        self.genere, self.famiglia = QPushButton(), QPushButton()
+        self.pagina = QPushButton("Flora2050" if self.nome == "flora" else "Wikipedia")
+        for b, f, aiuto in ((self.genere, lambda: self.gruppo("genere"), "Tutte le specie del genere (Ctrl-G)"),
+                            (self.famiglia, lambda: self.gruppo("famiglia"), "Tutte le specie della famiglia (Ctrl-S)"),
+                            (self.pagina, self.apri, "Apre la pagina nel browser")):
+            b.clicked.connect(f)
+            b.setToolTip(aiuto)
+
+        sinistra, destra, tasti = QWidget(), QWidget(), QHBoxLayout()
+        v = QVBoxLayout(sinistra)
+        for w in (self.cerca, self.conto, self.lista):
+            v.addWidget(w)
+        for b in (self.genere, self.famiglia, self.pagina):
+            tasti.addWidget(b)
+        tasti.addStretch()
+        v = QVBoxLayout(destra)
+        v.addLayout(tasti)
+        colonna = QSplitter(Qt.Vertical)
+        colonna.addWidget(self.foto)
+        colonna.addWidget(self.scheda)
+        colonna.setSizes([330, 470])
+        v.addWidget(colonna)
+        diviso = QSplitter()
+        diviso.addWidget(sinistra)
+        diviso.addWidget(destra)
+        diviso.setSizes([400, 780])
+        QHBoxLayout(self).addWidget(diviso)
+
+        # scorrendo in fretta si chiede solo l'ultima scheda
+        self.pausa = QTimer(singleShot=True, interval=120, timeout=self.carica)
+        self.cerca.textChanged.connect(self.filtra)
+        self.lista.selectionModel().currentChanged.connect(lambda *_: self.pausa.start())
+        self.lista.doubleClicked.connect(self.apri)
+        self.cerca.returnPressed.connect(self.apri)
+        self.foto_pronta.connect(self.mostra_foto)
+        self.cerca.installEventFilter(self)
+        for t, f in (("Ctrl+F", self.torna), ("Ctrl+G", lambda: self.gruppo("genere")), ("Ctrl+S", lambda: self.gruppo("famiglia")),
+                     ("Escape", self.esci)):
+            QShortcut(QKeySequence(t), self, f)
+        self.filtra("")
+
+    def eventFilter(self, chi, e):
+        """Le frecce nella casella di ricerca muovono l'elenco."""
+        if e.type() == e.Type.KeyPress and e.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
+            QApplication.sendEvent(self.lista, e)
+            return True
+        return super().eventFilter(chi, e)
+
+    def torna(self):
+        self.cerca.setFocus()
+        self.cerca.selectAll()
+
+    def esci(self):
+        if self.cerca.text():
+            self.cerca.clear()
+        else:
+            self.close()
+
+    def filtra(self, testo):
+        self.modello.filtra([p for p in testo.lower().split() if p != "^"])
+        n = self.modello.rowCount()
+        self.conto.setText(f"{n} specie" if n else "Nessuna specie trovata")
+        for b in (self.genere, self.famiglia, self.pagina):
+            b.setEnabled(bool(n))
+        if n:
+            self.lista.setCurrentIndex(self.modello.index(0))
+        self.pausa.start()
+
+    def scelta(self):
+        i = self.lista.currentIndex()
+        return self.modello.viste[i.row()] if i.isValid() and i.row() < self.modello.rowCount() else None
+
+    def gruppo(self, campo):
+        if (r := self.scelta()) and r[campo]:
+            self.cerca.setText(r[campo])
+
+    def apri(self):
+        if r := self.scelta():
+            subprocess.Popen([self.programma, "--apri", "sito" if self.nome == "flora" else "wiki", r["k"]], start_new_session=True)
+
+    def carica(self):
+        r = self.scelta()
+        if not r or r["k"] == self.k:
+            return
+        self.k = k = r["k"]
+        for b, campo in ((self.genere, "genere"), (self.famiglia, "famiglia")):
+            b.setText(r[campo])
+            b.setVisible(bool(r[campo]))
+        self.foto.mostra(None)
+        s = self.dati["specie"][int(k)]
+        nome = (self.dati["foto"].get(k) or [None])[0] if self.nome == "flora" else s["f"]
+        if nome:
+            self.foto.setText("carico la foto…")
+            QThreadPool.globalInstance().start(lambda: self.foto_pronta.emit(k, self.modulo.foto(nome, 1280) or ""))
+        if self.processo:
+            self.processo.finished.disconnect()
+            self.processo.kill()
+        self.processo = p = QProcess(self)
+        self.ambiente.insert("FZF_PREVIEW_COLUMNS", "90")
+        self.ambiente.insert("SENZA_FOTO", "1")
+        p.setProcessEnvironment(self.ambiente)
+        p.finished.connect(lambda *_: self.mostra(bytes(p.readAllStandardOutput()).decode("utf-8", "replace")))
+        p.start(self.programma, ["--scheda", k])
+
+    def mostra(self, testo):
+        scuro = self.palette().window().color().lightness() < 128
+        self.scheda.setHtml(f'<div style="white-space:pre-wrap">{in_html(testo, scuro)}</div>')
+
+    def mostra_foto(self, k, file):
+        if k == self.k:
+            self.foto.mostra(file)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    app = QApplication(sys.argv[:1])
+    app.setDesktopFileName(os.path.basename(sys.argv[1]))
+    f = Finestra(sys.argv[1], sys.argv[2:])
+    f.show()
+    if file := os.environ.get("FINESTRA_PROVA"):                # per le prove: fotografa la finestra ed esce
+        f.cerca.setText(os.environ.get("FINESTRA_CERCA", ""))
+        QTimer.singleShot(6000, lambda: (f.grab().save(file), app.quit()))
+    sys.exit(app.exec())

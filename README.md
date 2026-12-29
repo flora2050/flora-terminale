@@ -14,6 +14,7 @@ tags:
 flora leccio
 flora Quercus             # tutte le querce; funziona anche con la famiglia: flora Fagaceae
 flora -l Lecce leccio     # regge il clima di Lecce, oggi e nel 2050?
+flora -g                  # in una finestra, con la foto grande
 flora --palette           # riapre le palette salvate
 ```
 
@@ -26,6 +27,8 @@ git clone https://github.com/flora2050/flora-terminale.git
 mkdir -p ~/.local/bin
 ln -s "$PWD/flora-terminale/flora" "$PWD/flora-terminale/palette" ~/.local/bin/
 ```
+
+La finestra (`flora -g`) richiede anche [PySide6](https://pypi.org/project/PySide6/).
 
 La cartella `~/.local/bin` deve essere nel `PATH`.
 

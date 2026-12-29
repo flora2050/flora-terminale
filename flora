@@ -3,6 +3,7 @@
 
 uso: flora [nome italiano, francese o latino]
      flora -l Lecce leccio     dice anche se la pianta regge il clima di quel luogo, oggi e nel 2050
+     flora -g                  in una finestra, con la foto grande
 Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
 Si cerca anche per genere (Quercus) o famiglia (Fagaceae).
 Ctrl-G: specie dello stesso genere · Ctrl-S: della stessa famiglia · Ctrl-U: ricomincia
@@ -436,11 +437,13 @@ def scheda(d, k, luogo):
     larga = int(os.environ.get("FZF_PREVIEW_COLUMNS", 80))
     alta = int(os.environ.get("FZF_PREVIEW_LINES", 40))
     rete = ThreadPoolExecutor(2)
-    f_foto, f_wiki = rete.submit(foto, ph and ph[0]), rete.submit(wikipedia, s[0])
+    f_foto, f_wiki = rete.submit(foto, ph and not os.environ.get("SENZA_FOTO") and ph[0]), rete.submit(wikipedia, s[0])
 
     print(f"\033[1;32m{comune(d, k)}\033[0m  \033[3m{s[0]}\033[0m · {s[2]}")
     print("\033[2m" + " · ".join(filter(None, [s[1], d["alt"].get(k) and f"sin. {d['alt'][k]}"])) + "\033[0m", flush=True)
-    if ph:
+    if ph and os.environ.get("SENZA_FOTO"):                    # la finestra la mostra da sé
+        print(f"\033[2mfoto {ph[1] or 'Wikimedia Commons'} ({ph[2]})\033[0m")
+    elif ph:
         if file := f_foto.result():
             disegna(file, min(larga, 70), max(8, min(18, alta // 2)))
             print(f"\033[2mfoto {ph[1] or 'Wikimedia Commons'} ({ph[2]})\033[0m")
@@ -561,6 +564,8 @@ def main():
     p = argparse.ArgumentParser(description="Cerca una pianta di Flora2050")
     p.add_argument("parole", nargs="*", help="nome italiano, francese o latino")
     p.add_argument("-l", "--luogo", help="controlla il clima in un luogo di Francia o Italia (se ha più parole, tra virgolette)")
+    p.add_argument("-g", "--finestra", action="store_true", help="in una finestra (serve PySide6)")
+    p.add_argument("--righe", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--scheda", help=argparse.SUPPRESS)
     p.add_argument("--palette", action="store_true", help="le palette salvate nei progetti")
     p.add_argument("--piante", nargs="+", help=argparse.SUPPRESS)
@@ -569,7 +574,12 @@ def main():
     a = p.parse_args()
     if a.palette:
         return palette_salvate()
-    if not (a.piante or a.scheda or a.menu or a.apri):
+    if a.finestra:
+        os.execv(os.path.join(os.path.dirname(os.path.realpath(__file__)), "finestra"),
+                 ["finestra", os.path.realpath(__file__), *(["-l", a.luogo] if a.luogo else [])])
+    if a.righe:
+        aggiorna()
+    elif not (a.piante or a.scheda or a.menu or a.apri):
         if not shutil.which("fzf"):
             sys.exit("Serve fzf: https://github.com/junegunn/fzf")
         aggiorna()
@@ -591,11 +601,13 @@ def main():
         syn = d["alt"].get(k)
         nomi = [n for n in ((d["it"].get(k) or [""])[0], s[1]) if n]
         righe.append(f"{i}\t{s[0]}\033[2m" + (f" (={syn})" if syn else "") + "\033[0m"
-                     + "".join(f" · {n}" for n in nomi) + f"\033[2m · {s[2]}\033[0m\t{s[0].split()[0]}\t{s[2]}")
-    righe.sort(key=lambda r: (" · " not in r.split("\033[2m · ")[0], r.split("\t")[1]))     # prima chi ha un nome comune
+                     + "".join(f" · {n}" for n in nomi) + f"\033[2m · {s[2]}\033[0m\t{next(x for x in s[0].split() if len(x) > 1)}\t{s[2]}")
+    righe.sort(key=lambda r: (" · " not in r.split("\033[2m · ")[0], r.split("\t")[1].lstrip("+x ")))     # prima chi ha un nome comune
+    if a.righe:
+        return print("\n".join([f"luogo\t{json.dumps(luogo)}", *righe]))
     io = shlex.quote(os.path.abspath(__file__))
     subprocess.run(
-        ["fzf", "--ansi", "--exact", "--tiebreak=index", "--multi", "--delimiter=\t", "--with-nth=2", "--layout=reverse", "--prompt=pianta> ",
+        ["fzf", "--ansi", "--exact", "--no-hscroll", "--tiebreak=index", "--multi", "--delimiter=\t", "--with-nth=2", "--layout=reverse", "--prompt=pianta> ",
          "--query=" + " ".join(a.parole),
          "--header=" + (f"Clima di {luogo['nome']}\n" if luogo else "") + "Invio: sito · Ctrl-R: RHS · Ctrl-F: foto\nCtrl-W: Wikipedia · Ctrl-O: altre · Esc\nCtrl-G: genere · Ctrl-S: famiglia\nTab: segna · Ctrl-P: palette",
          f"--preview={io} --scheda {{1}}", "--preview-window=right,65%,wrap",
@@ -604,7 +616,7 @@ def main():
          f"--bind=ctrl-r:execute-silent({io} --apri rhs {{1}})",
          f"--bind=ctrl-p:execute({io} --piante {{+1}})",
          f"--bind=ctrl-o:execute({io} --menu {{1}})",
-         "--bind=ctrl-g:transform-query(echo ^{3})+first", "--bind=ctrl-s:transform-query(echo {4})+first",
+         "--bind=ctrl-g:transform-query(echo {3})+first", "--bind=ctrl-s:transform-query(echo {4})+first",
          f"--bind=ctrl-w:execute-silent({io} --apri wiki {{1}})"],
         input="\n".join(righe), text=True, stdout=subprocess.DEVNULL,
         env={**os.environ, "FLORA_LUOGO": json.dumps(luogo)})
