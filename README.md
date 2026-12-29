@@ -12,6 +12,7 @@ tags:
 
 ```
 flora leccio
+flora Quercus             # tutte le querce; funziona anche con la famiglia: flora Fagaceae
 flora -l Lecce leccio     # regge il clima di Lecce, oggi e nel 2050?
 flora --palette           # riapre le palette salvate
 ```
@@ -37,6 +38,8 @@ La cartella `~/.local/bin` deve essere nel `PATH`.
 | Ctrl-F | foto grande |
 | Ctrl-W | Wikipedia |
 | Ctrl-O | altre schede (INPN, Floriscope…) |
+| Ctrl-G | tutte le specie dello stesso genere |
+| Ctrl-S | tutte le specie della stessa famiglia |
 | Tab | segna più piante |
 | Ctrl-P | palette con le piante segnate: sul sito o in CSV |
 | Maiusc+frecce | scorre la scheda |
