@@ -56,7 +56,7 @@ Italiano, francese e inglese. Il programma segue la lingua del sistema; `flora -
 
 ## Dati
 
-Le piante sono circa 46.000. Quelle di Francia e Italia (9.500) hanno la scheda completa; le altre hanno foto, nomi, diffusione e Wikipedia.
+Le piante sono circa 45.000. Quelle di Francia e Italia (9.500) hanno la scheda completa; le altre hanno foto, nomi, diffusione e Wikipedia.
 
 Al primo avvio il programma scarica i dati da Flora2050 (circa 6 MB) e li rinnova ogni 30 giorni. Restano in `~/.cache/flora`, con le foto e le descrizioni già viste.
 
