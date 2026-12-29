@@ -86,14 +86,17 @@ Foto su Commons | Photos sur Commons | Photos on Commons
 (in inglese) | (en anglais) | (in English)
 (in italiano) | (en italien) | (in Italian)
 oggi | aujourd'hui | today
-specie/genere | espèce/genre | species/genus
+Confronto: le specie di | Comparaison : les espèces de | Compare: the species of
+altre specie | autres espèces | more species
+torna alla scheda | retour à la fiche | back to the page
+confronta con le specie simili | comparer avec les espèces proches | compare with related species
 Invio: apri | Entrée : ouvrir | Enter: open
 Tasti | Raccourcis | Keys
 ?: tasti | ? : raccourcis | ?: keys
 altre foto | autres photos | more photos
 altre tre foto | trois autres photos | three more photos
 foto successiva | photo suivante | next photo
-foto del genere, una per specie; di nuovo per tornare | photos du genre, une par espèce ; encore pour revenir | genus photos, one per species; again to go back
+confronta le specie dello stesso genere: una foto ciascuna; di nuovo per tornare | compare les espèces du même genre : une photo chacune ; encore pour revenir | compares the species of the same genus: one photo each; again to go back
 apre le foto in grande | ouvre les photos en grand | opens the photos full size
 apre la foto grande | ouvre la grande photo | opens the large photo
 tutte le specie del genere | toutes les espèces du genre | all species of the genus
@@ -338,16 +341,18 @@ def disegna(file, colonne, righe):
 
 
 def gruppo_foto(k, foto, misura="media"):
-    """(immagine, voci, numero della prima): tre foto affiancate, o una se manca ImageMagick."""
-    n = 3 if shutil.which("montage") else 1
+    """(immagine, voci, numero della prima): tre foto affiancate, sei con il nome per il genere, una se manca ImageMagick."""
+    genere = vista_genere(k)
+    n = (6 if genere else 3) if shutil.which("montage") else 1
     inizio = scelta_foto(k) % max(1, -(-len(foto) // n)) * n
     voci = foto[inizio:inizio + n]
     with ThreadPoolExecutor(3) as rete:
-        file = [f for f in rete.map(lambda x: immagine(x[0], misura), voci) if f]
+        coppie = [(x[1].split(" · ")[0] if genere else "", f) for x, f in zip(voci, rete.map(lambda x: immagine(x[0], misura), voci)) if f]
+    file = [f for _, f in coppie]
     if len(file) < 2:
         return (file or [None])[0], voci, inizio
     lato = "1000x1000" if misura == "grande" else "360x270"
-    return mosaico([("", f) for f in file], lato, misura != "grande") or file[0], voci, inizio
+    return mosaico(coppie, lato, misura != "grande") or file[0], voci, inizio
 
 
 def mostra_foto(k, f_galleria):
@@ -358,11 +363,15 @@ def mostra_foto(k, f_galleria):
     if not (foto := f_galleria.result()):
         return
     file, voci, inizio = gruppo_foto(k, foto)
+    genere = voci[0][1].split()[0] if vista_genere(k) else ""
+    if genere:
+        print(f"\n\033[1;33m{T('Confronto: le specie di')} {genere}\033[0m", flush=True)
     if file:
-        disegna(file, min(larga, 130 if len(voci) > 1 else 70), max(8, min(18, alta // 2)))
+        disegna(file, min(larga, 130 if len(voci) > 1 else 70), max(8, min(26 if genere else 18, alta * (2 if genere else 1) // (3 if genere else 2))))
         fine = inizio + len(voci)
         conto = f"{inizio + 1}–{fine}/{len(foto)}" if len(voci) > 1 else f"{fine}/{len(foto)}"
-        tasti = f" · Ctrl-N: {T('altre foto')} · Ctrl-T: {T('specie/genere')}" if len(foto) > 1 else ""
+        altre = f" · Ctrl-N: {T('altre specie' if genere else 'altre foto')}" if len(foto) > len(voci) else ""
+        tasti = f"{altre} · Ctrl-T: {T('torna alla scheda' if genere else 'confronta con le specie simili')}"
         print("\033[2m" + "\n".join(chi for _, chi in voci) + f"\n{conto}{tasti}\033[0m", flush=True)
     else:
         print(f"\033[2m{T('(foto non raggiungibile)')}\033[0m", flush=True)

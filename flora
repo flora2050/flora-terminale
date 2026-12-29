@@ -5,7 +5,7 @@ uso: flora [nome italiano, francese o latino]
      flora -l Lecce leccio     dice anche se la pianta regge il clima di quel luogo, oggi e nel 2050
      flora --lingua fr         in francese (o en, inglese)
      flora -g                  in una finestra, con la foto grande
-Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-N: altre foto · Ctrl-T: foto del genere · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
+Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-N: altre foto · Ctrl-T: confronta le specie del genere · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
 Si cerca anche per genere (Quercus) o famiglia (Fagaceae).
 Ctrl-G: specie dello stesso genere · Ctrl-S: della stessa famiglia · Ctrl-U: ricomincia
 Tab: segna più piante · Ctrl-V: le vede insieme (foto, fioriture, altezze, terreno) · Ctrl-P: palette con le piante segnate (sito o CSV in un progetto)
@@ -754,7 +754,7 @@ Ctrl-R: scheda RHS
 Ctrl-O: altre schede: scegli quale aprire
 
 Ctrl-N: altre tre foto
-Ctrl-T: foto del genere, una per specie; di nuovo per tornare
+Ctrl-T: confronta le specie dello stesso genere: una foto ciascuna; di nuovo per tornare
 Ctrl-F: apre le foto in grande
 
 Ctrl-G: tutte le specie del genere

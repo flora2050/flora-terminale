@@ -40,7 +40,7 @@ La cartella `~/.local/bin` deve essere nel `PATH`.
 |---|---|
 | Invio | scheda sul sito |
 | Ctrl-N | altre tre foto (di solito ce ne sono una trentina) |
-| Ctrl-T | foto del genere, una per specie |
+| Ctrl-T | confronta le specie dello stesso genere, una foto ciascuna |
 | Ctrl-F | foto grande |
 | Ctrl-O | altre schede (RHS, INPN, Floriscope…) |
 | Ctrl-G, Ctrl-S | tutte le specie del genere, della famiglia |
