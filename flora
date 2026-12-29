@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""Cerca una pianta di Flora2050 e ne mostra la scheda, con foto e carta.
+
+uso: flora [nome italiano, francese o latino]
+     flora -l Lecce leccio     dice anche se la pianta regge il clima di quel luogo, oggi e nel 2050
+Invio: scheda sul sito · Ctrl-R: scheda RHS · Ctrl-F: foto grande · Ctrl-W: Wikipedia · Ctrl-O: altre schede
+Tab: segna più piante · Ctrl-P: palette con le piante segnate (sito o CSV in un progetto)
+Maiusc+frecce: scorre · Esc: esce
+
+Dati: quelli locali del sito, se ci sono; altrimenti scaricati da Flora2050 e rinnovati
+ogni 30 giorni. Dalla rete arrivano anche foto (Wikimedia Commons) e descrizione
+(Wikipedia). Tutto resta in ~/.cache/flora: senza rete funziona ciò che è già lì.
+"""
+import argparse
+import csv
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zlib
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha1
+from urllib.parse import quote
+
+DATI = os.path.expanduser("~/Progetti/2026_Flora-Paesaggio/sito/dati/")
+PROGETTI = os.path.expanduser(os.environ.get("FLORA_PROGETTI") or "~/Progetti")     # dove stanno le palette
+CACHE = os.path.expanduser("~/.cache/flora/")
+PDF_PARIGI = "https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/fiches-essences-du-guide-des-essences-de-paris/files/"
+ONLINE = "https://flora2050.github.io/"
+SITO = ONLINE + "?lang=it#p="
+
+# Etichette e soglie riprese da sito/app.js
+PORT = {"arbre": "albero", "arbuste": "arbusto", "sous-arbrisseau": "suffrutice", "grimpante": "rampicante",
+        "vivace": "perenne", "bulbeuse": "bulbosa", "graminoide": "graminoide", "fougere": "felce",
+        "annuelle": "annuale", "aquatique": "acquatica"}
+FR = {"P": "indigena", "E": "endemica", "S": "subendemica", "C": "criptogenica", "I": "introdotta",
+      "J": "invasiva", "M": "introdotta non stabilizzata", "B": "occasionale", "Y": "introdotta estinta"}
+IT = {"N": "indigena", "I": "invasiva", "T": "naturalizzata", "C": "casuale"}
+MESI = "gen feb mar apr mag giu lug ago set ott nov dic".split()
+COLORI = {"jaune": ("giallo", "232;194;46"), "blanc": ("bianco", "247;244;236"), "rose": ("da rosa a porpora", "217;115;155"),
+          "bleu": ("da blu a viola", "111;127;209"), "vert": ("verde", "155;179;106"),
+          "marron": ("bruno", "139;94;60"), "noir": ("nero", "90;90;90")}
+CONDIZIONI = (("Luce", 7, ("ombra profonda", "piuttosto ombra", "medio", "piuttosto sole", "pieno sole")),
+              ("Umidità", 4, ("molto secco", "piuttosto secco", "medio", "fresco-umido", "umido-allagato")),
+              ("Suolo (pH)", 6, ("molto acido", "piuttosto acido", "medio", "piuttosto calcareo", "calcareo")),
+              ("Fertilità", 5, ("molto povero", "piuttosto povero", "medio", "piuttosto ricco", "molto ricco")))
+SITI = ("filare", "piazza", "aree verdi", "cimitero", "cortile interno", "cortile scolastico", "foresta urbana",
+        "fossato e vasca", "banchina e argine", "spazio intermedio")
+SUOLI = ("saturo", "umido", "fresco", "mesofilo", "secco")
+VOCI_FR = {"Très résistant": "molto resistente", "Résistant": "resistente", "Peu résistant": "poco resistente",
+           "Sensible": "sensibile", "Faible": "poca", "Moyenne": "media", "Forte": "molta"}
+CITTA = ("Parigi", "Bordeaux", "Rennes", "Tolosa", "Nantes", "Strasburgo", "Lione", "Metz")
+SALUTE = {"1": "tossica se ingerita", "2": "polline allergenico", "3": "irritante per pelle, occhi, bocca",
+          "4": "ustioni della pelle al sole dopo il contatto"}
+MALATTIE = {"Fraxinus": "deperimento del frassino", "Ulmus": "grafiosi dell'olmo", "Buxus": "piralide del bosso",
+            "Platanus": "cancro colorato", "Aesculus": "minatrice dell'ippocastano"}
+FITO = {"E": "suoli inquinati, estrae", "S": "suoli inquinati, stabilizza", "D": "suoli inquinati, degrada", "A": "aria, trattiene"}
+
+
+def percorso(nome):
+    """Un file del sito: dalla copia locale o, se manca, dalla cache presa in rete."""
+    if os.path.exists(DATI + "base.json"):
+        return f"{DATI}../{nome}"
+    file = f"{CACHE}sito-{nome.replace('/', '-')}"
+    if not os.path.exists(file):
+        scarica(ONLINE + nome, file)
+    return file
+
+
+def aggiorna():
+    """Senza copia locale: scarica i dati la prima volta, poi ogni 30 giorni."""
+    base = CACHE + "sito-dati-base.json"
+    if os.path.exists(DATI + "base.json") or os.path.exists(base) and time.time() - os.path.getmtime(base) < 30 * 86400:
+        return
+    print("Scarico i dati da Flora2050…", file=sys.stderr)
+    nomi = ["dati/sinergie.json", "app.js", "dati/base.json"]      # si richiamano per numero: vanno cambiati insieme
+    try:
+        for n in nomi:
+            scarica(ONLINE + n, f"{CACHE}nuovo-{n.replace('/', '-')}")
+    except OSError as e:
+        if not os.path.exists(base):
+            sys.exit(f"Dati non scaricati: {e}")
+        return                                                      # senza rete si tengono quelli vecchi
+    for x in os.scandir(CACHE):
+        if x.name.startswith("sito-dati-distrib-"):
+            os.remove(x.path)
+    for n in nomi:
+        n = n.replace("/", "-")
+        os.replace(f"{CACHE}nuovo-{n}", f"{CACHE}sito-{n}")
+
+
+def carica(nome):
+    with open(percorso("dati/" + nome), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def comune(d, k):
+    s = d["specie"][int(k)]
+    n = (d["it"].get(k) or [""])[0] or s[1] or s[0]
+    return n[:1].upper() + n[1:]
+
+
+def altezza(dm):
+    return "" if dm <= 0 else f"{dm / 10:g} m" if dm >= 10 else f"{dm * 10:g} cm"
+
+
+def periodo(b):
+    on = [c == "1" for c in b]
+    if not on or all(on):
+        return "tutto l'anno" if on else ""
+    out = []
+    for k in (k for k in range(len(on)) if on[k] and not on[k - 1]):
+        f = k
+        while on[(f + 1) % 12]:
+            f = (f + 1) % 12
+        out.append(MESI[k] if f == k else f"{MESI[k]}–{MESI[f]}")
+    return ", ".join(out)
+
+
+def fiori_discreti(u):
+    """Impollinati dal vento e non utili alle api: come nel sito, niente colore."""
+    m = u.get("m")
+    return bool((u.get("b") or [0] * 4)[3]) and not (m and max(m[0], m[1]) >= 2)
+
+
+def fioritura(u):
+    pdf = (u.get("g") or [{}])[-1] or {}
+    return periodo(pdf.get("fl") or (u.get("m") or ["", "", "", ""])[3] or (u.get("b") or [""])[0])
+
+
+# --- rete, con copia locale ----------------------------------------------
+
+def scarica(url, file):
+    """Scrive prima un file provvisorio: fzf interrompe spesso l'anteprima a metà."""
+    req = urllib.request.Request(url, headers={"User-Agent": "flora-terminale/1.0"})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        dati = r.read()
+    os.makedirs(CACHE, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=CACHE)
+    with os.fdopen(fd, "wb") as f:
+        f.write(dati)
+    os.replace(tmp, file)
+
+
+def foto(nome, larga=500):
+    if not nome:
+        return None
+    file = f"{CACHE}{sha1(nome.encode()).hexdigest()[:16]}-{larga}.jpg"
+    try:
+        if not os.path.exists(file):
+            scarica(f"https://commons.wikimedia.org/wiki/Special:FilePath/{quote(nome)}?width={larga}", file)
+        return file
+    except OSError:
+        return None
+
+
+def wikipedia(latino):
+    """(lingua, riassunto): italiano, altrimenti francese."""
+    for lingua in ("it", "fr"):
+        file = f"{CACHE}{sha1(latino.encode()).hexdigest()[:16]}-{lingua}.json"
+        try:
+            if not os.path.exists(file):
+                try:
+                    scarica(f"https://{lingua}.wikipedia.org/api/rest_v1/page/summary/{quote(latino.replace(' ', '_'), safe='')}", file)
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    os.makedirs(CACHE, exist_ok=True)
+                    with open(file, "w") as f:
+                        f.write("{}")          # voce inesistente: non richiederla ogni volta
+            with open(file, encoding="utf-8") as f:
+                v = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if v.get("type") == "standard" and v.get("extract"):
+            return lingua, " ".join("".join(c if c.isprintable() else " " for c in v["extract"]).split())
+    return None
+
+
+def disegna(file, colonne, righe):
+    dim = f"{colonne}x{righe}"
+    out = b""
+    if os.environ.get("TERM") in ("xterm-ghostty", "xterm-kitty") and not os.environ.get("TMUX") and shutil.which("kitten"):
+        # stream: fzf ridisegna il riquadro più volte e rimanda ogni volta l'immagine intera;
+        # con «memory» il terminale può leggerla solo la prima volta, poi sparisce.
+        # Un numero fisso per foto evita che due anteprime vicine si cancellino a vicenda.
+        numero = int(os.path.basename(file)[:6], 16) or 1
+        out = subprocess.run(["kitten", "icat", "--transfer-mode=stream", f"--image-id={numero}", "--unicode-placeholder", "--stdin=no",
+                              "--align=left", f"--place={dim}@0x0", file],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    if not out and shutil.which("chafa"):
+        out = subprocess.run(["chafa", "--format=symbols", "--animate=off", "-s", dim, file],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    sys.stdout.flush()
+    sys.stdout.buffer.write(out.rstrip(b"\n") + b"\033[m\n")
+    sys.stdout.flush()
+
+
+# --- carta di diffusione -------------------------------------------------
+
+def carta(d, cd, luogo):
+    """Francia e Italia in braille: un puntino = 2 × 2 maglie; arancione dove la pianta è osservata."""
+    try:
+        dist = carica(f"distrib/{cd}.json")
+    except (OSError, ValueError):
+        dist = []
+    if not dist:
+        return [], 0, 0
+    bit = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))
+    alto = max(c[0] for c in d["copertura"]) // 2
+
+    def celle(punti):
+        g = defaultdict(int)
+        for i, j in punti:
+            y, x = alto - i // 2, j // 2
+            g[y // 4, x // 2] |= bit[y % 4][x % 2]
+        return g
+    terra = celle((c[0], c[1]) for c in d["copertura"])
+    qui = celle((c[0], c[1]) for c in dist)
+    segno = next(iter(celle([luogo]))) if luogo else None
+    righe = []
+    for y in range(max(k[0] for k in terra) + 1):
+        t = ""
+        for x in range(max(k[1] for k in terra) + 1):
+            if (y, x) == segno:
+                t += "\033[1;31m●"
+            elif qui[y, x]:
+                t += f"\033[0;38;2;224;140;50m{chr(0x2800 + qui[y, x])}"
+            else:
+                t += f"\033[0;38;2;105;115;105m{chr(0x2800 + terra[y, x])}"
+        righe.append(t + "\033[0m")
+    return righe, len(dist), sum(c[2] for c in dist)
+
+
+# --- clima ---------------------------------------------------------------
+
+def tiene(n, f):
+    """Stessa regola del sito (tientClimat e limite in app.js)."""
+    if not (f[0] <= n[0] + .5 and f[1] >= n[1] - .5 and f[3] >= n[2] * .9 and f[2] >= n[3] * .9 and f[4] >= n[4] - 10):
+        return "\033[31m✗ fuori dal suo clima\033[0m"
+    if len(n) >= 8 and (f[0] > n[5] or f[4] < n[6] or f[3] < n[7]):
+        return "\033[33m~ regge, ma al limite\033[0m"
+    return "\033[32m✓ regge bene\033[0m"
+
+
+def trova_luogo(d, nome):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                f"https://photon.komoot.io/api/?q={quote(nome)}&limit=1&bbox=-5.35,35,18.7,51.3",
+                headers={"User-Agent": "flora-terminale/1.0"}), timeout=15) as r:
+            f = json.load(r)["features"]
+    except (OSError, ValueError, KeyError) as e:
+        sys.exit(f"Ricerca del luogo non riuscita: {e}")
+    if not f:
+        sys.exit(f"Luogo non trovato in Francia o Italia: {nome}")
+    lon, lat = f[0]["geometry"]["coordinates"][:2]
+    i, j = (lat - d["origine"][0]) / d["passo"][0], (lon - d["origine"][1]) / d["passo"][1]
+    c = min((c for c in d["copertura"] if len(c) > 3 and c[3]), key=lambda c: (c[0] + .5 - i) ** 2 + (c[1] + .5 - j) ** 2)
+    if abs(c[0] + .5 - i) > 2 or abs(c[1] + .5 - j) > 2:
+        sys.exit(f"{nome}: fuori dalla zona coperta dai dati (Francia e Italia).")
+    p = f[0]["properties"]
+    return {"nome": p.get("name", nome), "i": c[0], "j": c[1], "clima": c[3]}
+
+
+# --- scheda --------------------------------------------------------------
+
+def titolo(t):
+    print(f"\n\033[1;33m{t}\033[0m")
+
+
+def riga(nome, testo):
+    if testo:
+        print(f"\033[1m{nome:<13}\033[0m{testo}")
+
+
+def pallini(v, n):
+    return "●" * v + "○" * (n - v)
+
+
+def esposizione(s, guida):
+    if guida and "1" in guida[3]:
+        return " o ".join(x for x, y in zip(("sole", "mezz'ombra", "ombra"), guida[3]) if y == "1")
+    v = s[7]
+    return "" if v < 0 else "pieno sole" if v >= 75 else "sole, anche mezz'ombra leggera" if v >= 60 \
+        else "sole o mezz'ombra" if v >= 45 else "mezz'ombra" if v >= 30 else "ombra"
+
+
+def terreno(s):
+    """Il terreno in parole, dagli indicatori EIVE (0–10, qui × 10)."""
+    m, n, r = s[4], s[5], s[6]
+    return ", ".join(filter(None, [
+        m >= 0 and ("asciutto e ben drenato" if m < 30 else "piuttosto asciutto, drenato" if m < 45 else "fresco, né secco né bagnato"
+                    if m < 60 else "umido" if m < 75 else "bagnato o sommerso"),
+        r >= 0 and ("acido" if r < 35 else "da acido a neutro" if r < 55 else "da neutro a calcareo" if r < 75 else "calcareo"),
+        n >= 0 and ("povero" if n < 35 else "mediamente fertile" if n < 60 else "ricco")]))
+
+
+def codici_rhs():
+    """Le schede RHS scelte a mano in sito/app.js (nome latino → id/nome)."""
+    try:
+        with open(percorso("app.js"), encoding="utf-8") as f:
+            blocco = re.search(r"const RHS = \{(.*?)\};", f.read(), re.S)
+        return dict(re.findall(r"'([^']+)': '(\d+/[^']+)'", blocco[1])) if blocco else {}
+    except OSError:
+        return {}
+
+
+def rhs(latino):
+    c = codici_rhs().get(latino)
+    return (f"https://www.rhs.org.uk/plants/{c}/details" if c
+            else f"https://www.rhs.org.uk/plants/search-results?query={quote(latino)}"), bool(c)
+
+
+def link(testo, url):
+    return f"\033]8;;{url}\033\\\033[4m{testo}\033[24m\033]8;;\033\\"
+
+
+def collegamenti(d, k):
+    s, u = d["specie"][int(k)], d["usi"].get(k, {})
+    url, diretta = rhs(s[0])
+    voci = [("Flora2050", f"{SITO}{s[9]}"), ("RHS" if diretta else "RHS (ricerca)", url),
+            ("INPN", f"https://inpn.mnhn.fr/espece/cd_nom/{s[9]}") if s[9] > 0 else ("GBIF", f"https://www.gbif.org/species/{-s[9]}")]
+    if u.get("av"):
+        voci.append(("Floriscope", f"https://www.floriscope.io/plantes/{u['av'][5]}"))
+    if u.get("g") and u["g"][6]:
+        voci.append(("Guida di Parigi (PDF)", PDF_PARIGI + u["g"][6]))
+    return voci
+
+
+def menu(d, k):
+    """Le schede di una pianta in un secondo fzf: Invio apre, Esc torna alla pianta."""
+    voci = collegamenti(d, k)
+    out = subprocess.run(["fzf", "--delimiter=\t", "--with-nth=1", "--layout=reverse", "--preview=", "--multi",
+                          f"--prompt={comune(d, k)}> ", "--header=Invio: apri · Tab: più d'una · Esc: indietro"],
+                         input="\n".join(f"{n}\t{url}" for n, url in voci), stdout=subprocess.PIPE, text=True).stdout
+    for x in out.splitlines():
+        lancia(x.split("\t")[1])
+
+
+def lancia(dest):
+    subprocess.Popen(["xdg-open", dest], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def palette_sito(codici):
+    lancia(f"https://flora2050.github.io/?lang=it&palette={','.join(map(str, codici))}")
+
+
+def palette_csv(d, piante, luogo, file):
+    campi = ["Nome italiano", "Nome francese", "Nome latino", "Famiglia", "Portamento", "Altezza (m)", "Fioritura", "Fiori",
+             "Esposizione", "Terreno", "In Francia", "Allergia", "Vivai (regione d'origine)"]
+    tempi = [f"{luogo['nome']}: {t}" for t in ("oggi", "2041–70 moderato", "2041–70 forte")] if luogo else []
+    with open(file, "x", encoding="utf-8-sig", newline="") as f:      # x: non sovrascrive mai
+        w = csv.writer(f, delimiter=";")
+        w.writerow(campi + tempi + ["Codice"])
+        for k in piante:
+            s, u = d["specie"][int(k)], d["usi"].get(k, {})
+            b = u.get("b") or ["", ""]
+            r = [(d["it"].get(k) or [""])[0], s[1], s[0], s[2], PORT.get(s[10], ""),
+                 f"{s[11] / 10:g}".replace(".", ",") if s[11] > 0 else "", fioritura(u),
+                 "poco vistosi" if fiori_discreti(u) else ", ".join(COLORI[c][0] for c in b[1].split(",") if c in COLORI), esposizione(s, u.get("g")), terreno(s),
+                 FR.get(s[3], s[3]) or "assente", ("debole", "moderata", "forte")[u["a"]] if "a" in u else "",
+                 ", ".join(sorted({x[2] for x in d["vivai"].get(k, [])}))]
+            if luogo:
+                r += [re.sub(r"\033\[\d+m|[✓~✗] ", "", tiene(u["n"], luogo["clima"][x:x + 5])) if u.get("n") else ""
+                      for x in (0, 5, 10)]
+            w.writerow(r + [s[9]])
+
+
+def palette(d, piante, luogo):
+    """Menu di Ctrl-P: le piante segnate sul sito, oppure in un CSV dentro un progetto."""
+    def scegli(voci, prompt, testa):
+        return subprocess.run(["fzf", "--layout=reverse", "--preview=", f"--prompt={prompt}> ", f"--header={testa}"],
+                              input="\n".join(voci), stdout=subprocess.PIPE, text=True).stdout.strip()
+    nomi = ", ".join(comune(d, k) for k in piante)
+    sito, salva = "Apri su Flora2050", "Salva in CSV in un progetto…"
+    cosa = scegli([sito, salva], "palette", f"{len(piante)} piante: {nomi[:300]}")
+    if cosa == sito:
+        return palette_sito(d["specie"][int(k)][9] for k in piante)
+    if cosa != salva:
+        return
+    base = PROGETTI
+    os.makedirs(base, exist_ok=True)
+    cartelle = sorted((x.name for x in os.scandir(base) if x.is_dir() and x.name[0] != "."), reverse=True)
+    prog = scegli(cartelle, "progetto", "Dove salvo la palette?") if cartelle else "."
+    if not prog:
+        return
+    try:
+        nome = re.sub(r"[^\w-]+", "-", input("Nome della palette: ").strip()).strip("-")
+        file = os.path.join(base, prog, f"palette-{nome or 'piante'}.csv")
+        try:
+            palette_csv(d, piante, luogo, file)
+            input(f"✓ Salvata: {file}\n  Invio per continuare")
+        except FileExistsError:
+            input(f"Esiste già, non l'ho toccata: {file}\n  Invio per continuare")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def palette_salvate():
+    """Le palette nella cartella dei progetti: Invio le riapre sul sito, Ctrl-E apre il CSV."""
+    base = PROGETTI
+    file = subprocess.run(["find", base, "-name", "palette-*.csv", "-not", "-path", "*/.*", "-printf", "%P\n"],
+                          stdout=subprocess.PIPE, text=True).stdout.split("\n")[:-1]
+    if not file:
+        return print("Nessuna palette salvata. In flora: Tab segna le piante, Ctrl-P le salva.")
+    out = subprocess.run(["fzf", "--layout=reverse", "--prompt=palette> ", "--expect=ctrl-e",
+                          "--header=Invio: Flora2050 · Ctrl-E: foglio di calcolo · Esc: esci",
+                          f"--preview=cut -d ';' -f 1,3,5,6 {shlex.quote(base)}/{{}} | sed '1s/^\\xEF\\xBB\\xBF//' | column -t -s ';'"],
+                         input="\n".join(sorted(file)), stdout=subprocess.PIPE, text=True).stdout.split("\n")
+    if len(out) < 2 or not out[1]:
+        return
+    file = os.path.join(base, out[1])
+    if out[0] == "ctrl-e":
+        return lancia(file)
+    with open(file, encoding="utf-8-sig", newline="") as f:
+        codici = [r["Codice"] for r in csv.DictReader(f, delimiter=";") if re.fullmatch(r"-?\d+", r.get("Codice") or "")]
+    if codici:
+        palette_sito(codici)
+    else:
+        print("In questo CSV non ci sono codici di piante.")
+
+
+def scheda(d, k, luogo):
+    s, u, it, ph = d["specie"][int(k)], d["usi"].get(k, {}), d["it"].get(k), d["foto"].get(k)
+    larga = int(os.environ.get("FZF_PREVIEW_COLUMNS", 80))
+    alta = int(os.environ.get("FZF_PREVIEW_LINES", 40))
+    rete = ThreadPoolExecutor(2)
+    f_foto, f_wiki = rete.submit(foto, ph and ph[0]), rete.submit(wikipedia, s[0])
+
+    print(f"\033[1;32m{comune(d, k)}\033[0m  \033[3m{s[0]}\033[0m · {s[2]}")
+    print("\033[2m" + " · ".join(filter(None, [s[1], d["alt"].get(k) and f"sin. {d['alt'][k]}"])) + "\033[0m", flush=True)
+    if ph:
+        if file := f_foto.result():
+            disegna(file, min(larga, 70), max(8, min(18, alta // 2)))
+            print(f"\033[2mfoto {ph[1] or 'Wikimedia Commons'} ({ph[2]})\033[0m")
+        else:
+            print("\033[2m(foto non raggiungibile)\033[0m")
+
+    guida, pdf = u.get("g"), (u.get("g") or [{}])[-1] or {}
+    b, m = u.get("b") or ["", "", "", 0], u.get("m")
+    print()
+    riga("Portamento", " · ".join(filter(None, [PORT.get(s[10], ""), altezza(s[11])])))
+    riga("Fioritura", fioritura(u))
+    if fiori_discreti(u):
+        riga("Fiori", "poco vistosi, impollinati dal vento")
+    else:
+        riga("Fiori", "  ".join(f"\033[38;2;{COLORI[c][1]}m●\033[0m {COLORI[c][0]}" for c in b[1].split(",") if c in COLORI))
+    riga("Frutti", periodo(pdf.get("fr", "")))
+
+    titolo("Esposizione e terreno")
+    riga("Esposizione", esposizione(s, guida))
+    riga("Terreno", terreno(s))
+    if guida:
+        riga("Suoli", (t := ", ".join(x for x, y in zip(SUOLI, guida[4]) if y == "1")) and f"{t} \033[2m(Guida di Parigi)\033[0m")
+    if q := u.get("p"):
+        riga("Siccità", ("moderatamente sensibile", "moderatamente tollerante", "tollerante")[q[1]])
+        riga("Ristagno", ("sensibile", "moderatamente sensibile", "moderatamente tollerante", "tollerante")[q[4]] if q[4] is not None else "")
+        riga("Gelo", ("poco rustica", "moderatamente rustica", "molto rustica")[q[3]])
+    print()
+    for nome, i, parole in CONDIZIONI:
+        if s[i] >= 0:
+            p = min(10, round(s[i] / 10))
+            riga(nome, f"{'█' * p}{'░' * (10 - p)} {s[i] / 10:<4g} {parole[min(4, s[i] // 20)]}")
+    n = u.get("n")
+    if n:
+        riga("Clima", f"estate fino a {n[0]:g} °C, inverno fino a {n[1]:g} °C, trimestre secco da {n[2]:g} mm")
+    if luogo:
+        titolo(f"A {luogo['nome']}")
+        for t, x in (("oggi", 0), ("2041–70, riscaldamento moderato", 5), ("2041–70, riscaldamento forte", 10)):
+            print(f"  {t:<33}{tiene(n, luogo['clima'][x:x + 5]) if n else 'dati insufficienti'}")
+
+    if (a := u.get("av")) or guida or u.get("p"):
+        titolo("In città e nel clima che cambia")
+        if a:
+            for nome, v in (("Caldo, secco", a[0]), ("Ombra", a[2]), ("Carbonio", a[4])):
+                riga(nome, v and f"{pallini(v, 5)} su 5")
+            riga("Traspira", a[3] and ("", "poco", "moderatamente", "molto")[a[3]])
+        for nome, c in (("Al secco", "sec"), ("Al caldo", "ch"), ("Potatura", "ta")):
+            riga(nome, VOCI_FR.get(pdf.get(c), pdf.get(c)) and f"{VOCI_FR.get(pdf[c], pdf[c])} \033[2m(Guida di Parigi)\033[0m")
+        if guida:
+            riga("Impianto", ", ".join(x for x, y in zip(SITI, guida[2]) if y == "1") or "sconsigliata dalla Città di Parigi")
+            riga("Attenzione", ", ".join(t for c, t in (("ec", "teme le scottature"), ("dr", "emette polloni"), ("ep", "spinosa")) if pdf.get(c) == "Oui"))
+        if u.get("p"):
+            riga("Clima 2050", "tra le essenze adatte per Plaine Commune (Île-de-France)")
+    alberi = sorted(((v[0], c) for v, c in zip(u.get("v", []), CITTA) if v[0]), reverse=True)
+    riga("Alberi", ", ".join(f"{c} {q}" for q, c in alberi[:5]))
+
+    if m or "a" in u or u.get("t") or u.get("f") or s[0].split()[0] in MALATTIE:
+        titolo("Api, salute, ambiente")
+        if m:
+            riga("Api", f"nettare {pallini(m[0], 3)}  polline {pallini(m[1], 3)}")
+        if "a" in u:
+            riga("Allergia", "potenziale " + ("debole", "moderato", "forte")[u["a"]])
+        riga("Salute", "; ".join(SALUTE[c] for c in str(u.get("t") or "") if c in SALUTE))
+        riga("Malattie", MALATTIE.get(s[0].split()[0]))
+        for x in u.get("f", []):
+            riga("Risana", f"{FITO[x[0]]} {x[1]}")
+
+    titolo("Dove cresce")
+    riga("Francia", FR.get(s[3], s[3]) or "assente")
+    if it:
+        gruppi = defaultdict(list)
+        for reg, st in zip(d["regioni_it"], it[1]):
+            if st in IT:
+                gruppi[IT[st]].append(reg)
+        riga("Italia", "; ".join(f"{g} in tutte le regioni" if len(r) == 20 else f"{g} in {len(r)}: {' '.join(r)}"
+                                 for g, r in gruppi.items()) + (" · endemica d'Italia" if it[2] else ""))
+    righe, maglie, tot = carta(d, s[9], luogo and (luogo["i"], luogo["j"]))
+    if righe:
+        print("\n".join(righe))
+        print(f"\033[2m{tot} osservazioni in {maglie} maglie (GBIF)\033[0m")
+
+    legami = carica("sinergie.json")["legami"].get(k, [])
+    if legami:
+        titolo("Cresce spesso con")
+        for x in legami[:16:2]:
+            print(f"  {comune(d, str(x))} \033[2;3m{d['specie'][x][0]}\033[0m")
+
+    if v := d["vivai"].get(k):
+        titolo("Vivai per regione d'origine")
+        for reg, q in Counter(r for _, r in {(x[0], x[2]) for x in v}).most_common():
+            nomi = sorted({d["produttori"][str(x[0])][0] for x in v if x[2] == reg and str(x[0]) in d["produttori"]})
+            print(f"  \033[1m{reg}\033[0m ({q}): {', '.join(nomi[:5])}{'…' if q > 5 else ''}")
+
+    titolo("Altre schede (Ctrl-O)")
+    print("  " + " · ".join(link(n, url) for n, url in collegamenti(d, k)))
+
+    sys.stdout.flush()
+    if w := f_wiki.result():
+        titolo("Wikipedia" + (" (in francese)" if w[0] == "fr" else ""))
+        print(w[1])
+
+
+def apri(d, cosa, k):
+    s, ph = d["specie"][int(k)], d["foto"].get(k)
+    if cosa == "sito":
+        dest = f"{SITO}{s[9]}"
+    elif cosa == "foto":
+        dest = ph and foto(ph[0], 1280)
+    elif cosa == "rhs":
+        dest = rhs(s[0])[0]
+    else:
+        w = wikipedia(s[0])
+        dest = w and f"https://{w[0]}.wikipedia.org/wiki/{quote(s[0].replace(' ', '_'))}"
+    if dest:
+        lancia(dest)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Cerca una pianta di Flora2050")
+    p.add_argument("parole", nargs="*", help="nome italiano, francese o latino")
+    p.add_argument("-l", "--luogo", help="controlla il clima in un luogo di Francia o Italia (se ha più parole, tra virgolette)")
+    p.add_argument("--scheda", help=argparse.SUPPRESS)
+    p.add_argument("--palette", action="store_true", help="le palette salvate nei progetti")
+    p.add_argument("--piante", nargs="+", help=argparse.SUPPRESS)
+    p.add_argument("--menu", help=argparse.SUPPRESS)
+    p.add_argument("--apri", nargs=2, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.palette:
+        return palette_salvate()
+    if not (a.piante or a.scheda or a.menu or a.apri):
+        if not shutil.which("fzf"):
+            sys.exit("Serve fzf: https://github.com/junegunn/fzf")
+        aggiorna()
+    d = carica("base.json")
+    d.setdefault("alt", {})          # i sinonimi mancano nelle versioni meno recenti dei dati
+    if a.piante:
+        return palette(d, a.piante, json.loads(os.environ.get("FLORA_LUOGO") or "null"))
+    if a.scheda:
+        return scheda(d, a.scheda, json.loads(os.environ.get("FLORA_LUOGO") or "null"))
+    if a.menu:
+        return menu(d, a.menu)
+    if a.apri:
+        return apri(d, *a.apri)
+
+    luogo = trova_luogo(d, a.luogo) if a.luogo else None
+    righe = []
+    for i, s in enumerate(d["specie"]):
+        k = str(i)
+        syn = d["alt"].get(k)
+        nomi = [n for n in ((d["it"].get(k) or [""])[0], s[1]) if n]
+        righe.append(f"{i}\t{s[0]}\033[2m" + (f" (={syn})" if syn else "") + "\033[0m"
+                     + "".join(f" · {n}" for n in nomi))
+    io = shlex.quote(os.path.abspath(__file__))
+    subprocess.run(
+        ["fzf", "--ansi", "--exact", "--multi", "--delimiter=\t", "--with-nth=2", "--layout=reverse", "--prompt=pianta> ",
+         "--query=" + " ".join(a.parole),
+         "--header=" + (f"Clima di {luogo['nome']}\n" if luogo else "") + "Invio: sito · Ctrl-R: RHS · Ctrl-F: foto\nCtrl-W: Wikipedia · Ctrl-O: altre · Esc\nTab: segna · Ctrl-P: palette",
+         f"--preview={io} --scheda {{1}}", "--preview-window=right,65%,wrap",
+         f"--bind=enter:execute-silent({io} --apri sito {{1}})",
+         f"--bind=ctrl-f:execute-silent({io} --apri foto {{1}})",
+         f"--bind=ctrl-r:execute-silent({io} --apri rhs {{1}})",
+         f"--bind=ctrl-p:execute({io} --piante {{+1}})",
+         f"--bind=ctrl-o:execute({io} --menu {{1}})",
+         f"--bind=ctrl-w:execute-silent({io} --apri wiki {{1}})"],
+        input="\n".join(righe), text=True, stdout=subprocess.DEVNULL,
+        env={**os.environ, "FLORA_LUOGO": json.dumps(luogo)})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        sys.exit(130)

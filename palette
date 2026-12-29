@@ -1,0 +1,3 @@
+#!/bin/sh
+# Le palette di piante salvate da flora (Tab segna, Ctrl-P salva): riaprile sul sito o come foglio di calcolo.
+exec flora --palette
