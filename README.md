@@ -8,7 +8,7 @@ tags:
 
 # flora
 
-[Flora2050](https://flora2050.github.io/?lang=it) nel terminale: cerchi una pianta di Francia o Italia per nome italiano, francese o latino e ne leggi la scheda, con foto, fioritura, esposizione, terreno, carta di diffusione, clima 2050 e vivai *Végétal local*.
+[Flora2050](https://flora2050.github.io/?lang=it) nel terminale: cerchi una pianta di Francia o Italia per nome italiano, francese o latino e ne leggi la scheda, con foto, fioritura, esposizione, terreno, carta di diffusione in Francia, Italia ed Europa, clima 2050 e vivai *Végétal local*.
 
 ```
 flora leccio
@@ -28,24 +28,31 @@ mkdir -p ~/.local/bin
 ln -s "$PWD/flora-terminale/flora" "$PWD/flora-terminale/palette" ~/.local/bin/
 ```
 
-La finestra (`flora -g`) richiede anche [PySide6](https://pypi.org/project/PySide6/).
+Il mosaico delle piante segnate usa ImageMagick, se c'è. La finestra (`flora -g`) richiede anche [PySide6](https://pypi.org/project/PySide6/).
 
 La cartella `~/.local/bin` deve essere nel `PATH`.
 
 ## Tasti
 
+`?` mostra tutti i tasti, nel terminale e nella finestra.
+
 | Tasto | Che cosa fa |
 |---|---|
 | Invio | scheda sul sito |
-| Ctrl-R | scheda RHS |
+| Ctrl-N | foto successiva (di solito ce ne sono una trentina) |
+| Ctrl-T | foto del genere, una per specie |
 | Ctrl-F | foto grande |
-| Ctrl-W | Wikipedia |
-| Ctrl-O | altre schede (INPN, Floriscope…) |
-| Ctrl-G | tutte le specie dello stesso genere |
-| Ctrl-S | tutte le specie della stessa famiglia |
+| Ctrl-O | altre schede (RHS, INPN, Floriscope…) |
+| Ctrl-G, Ctrl-S | tutte le specie del genere, della famiglia |
 | Tab | segna più piante |
+| Ctrl-V | vede insieme le piante segnate: foto, calendario delle fioriture, altezze, terreno |
 | Ctrl-P | palette con le piante segnate: sul sito o in CSV |
-| Maiusc+frecce | scorre la scheda |
+
+Nella finestra si segna con Ctrl-D e si vede insieme con Ctrl-E.
+
+## Lingue
+
+Italiano, francese e inglese. Il programma segue la lingua del sistema; `flora --lingua fr` la cambia per una volta, il menu in alto a destra nella finestra per sempre.
 
 ## Dati
 
@@ -53,6 +60,6 @@ Al primo avvio il programma scarica i dati da Flora2050 (circa 6 MB) e li rinnov
 
 Le palette si salvano nelle sottocartelle di `~/Progetti`. Per usare un'altra cartella: `export FLORA_PROGETTI=~/Documenti/Giardini`.
 
-Con `-l`, il nome del luogo viene cercato tramite il servizio [Photon](https://photon.komoot.io/). Le fonti botaniche sono elencate su [Flora2050](https://flora2050.github.io/); le foto vengono da Wikimedia Commons, con autore e licenza sotto ogni immagine, i testi da Wikipedia.
+Con `-l`, il nome del luogo viene cercato tramite il servizio [Photon](https://photon.komoot.io/). Le fonti botaniche sono elencate su [Flora2050](https://flora2050.github.io/); le foto vengono da Wikimedia Commons e iNaturalist, con autore e licenza sotto ogni immagine, i testi da Wikipedia, la diffusione in Europa da GBIF, i nomi comuni che mancano da iNaturalist (`europa.json`).
 
 Roberto dell'Orco, 2026.

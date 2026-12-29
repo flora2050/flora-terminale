@@ -3,10 +3,14 @@
 
 uso: flora -g    funga -g     (accettano anche le altre opzioni: flora -g -l Lecce)
 Si cerca per nome, genere o famiglia. Ctrl-F: torna alla ricerca · ↑ ↓: scorre l'elenco
+Ctrl-D: segna una pianta · Ctrl-E: vede insieme quelle segnate (solo flora)
 Ctrl-G: stesso genere · Ctrl-S: stessa famiglia · Esc: svuota la ricerca, poi chiude
+Alt-← →: altre foto (o clic sulle miniature) · in alto a destra si sceglie la lingua
 
 Riceve il percorso del programma e ne riusa elenco, schede e foto. Serve PySide6.
 """
+import io
+import contextlib
 import html
 import importlib.util
 import os
@@ -16,13 +20,38 @@ import sys
 from importlib.machinery import SourceFileLoader
 
 try:
-    from PySide6.QtCore import QAbstractListModel, QProcess, QProcessEnvironment, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-    from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QKeySequence, QPixmap, QShortcut
-    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QListView, QPushButton, QSizePolicy, QSplitter,
+    from PySide6.QtCore import QAbstractListModel, QProcess, QProcessEnvironment, QSize, Qt, QThreadPool, QTimer, Signal
+    from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QPixmap, QShortcut
+    from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QSplitter,
                                    QTextBrowser, QVBoxLayout, QWidget)
 except ImportError:
     sys.exit("La finestra richiede PySide6 (su Arch: pacchetto pyside6).")
 
+sys.dont_write_bytecode = True
+from comune import LINGUA, LINGUE, SCELTA_LINGUA, T, stampa_tasti, galleria, galleria_genere, immagine, traduzioni  # noqa: E402
+
+traduzioni("""
+Nome, genere o famiglia… | Nom, genre ou famille… | Name, genus or family…
+Tutte le specie del genere (Ctrl-G) | Toutes les espèces du genre (Ctrl-G) | All species of the genus (Ctrl-G)
+Tutte le specie della famiglia (Ctrl-S) | Toutes les espèces de la famille (Ctrl-S) | All species of the family (Ctrl-S)
+Apre la pagina nel browser | Ouvre la page dans le navigateur | Opens the page in the browser
+Lingua | Langue | Language
+specie | espèces | species
+Nessuna specie trovata | Aucune espèce trouvée | No species found
+nessuna foto | aucune photo | no photo
+Foto del genere | Photos du genre | Genus photos
+Una foto per ogni specie del genere; doppio clic su una miniatura per aprirne la scheda | Une photo par espèce du genre ; double-clic sur une vignette pour ouvrir sa fiche | One photo per species of the genus; double-click a thumbnail to open its page
+☆ Segna | ☆ Marquer | ☆ Mark
+★ Segnata | ★ Marquée | ★ Marked
+Vedi insieme | Voir ensemble | View together
+Segna la pianta, per vederla insieme alle altre (Ctrl-D) | Marque la plante, pour la voir avec les autres (Ctrl-D) | Marks the plant, to see it with the others (Ctrl-D)
+Le piante segnate una accanto all'altra (Ctrl-E) | Les plantes marquées côte à côte (Ctrl-E) | The marked plants side by side (Ctrl-E)
+apre la pagina nel browser | ouvre la page dans le navigateur | opens the page in the browser
+altre foto | autres photos | other photos
+torna alla ricerca | revient à la recherche | back to the search
+svuota la ricerca, poi chiude | vide la recherche, puis ferme | clears the search, then closes
+carico le foto… | chargement des photos… | loading photos…
+""")
 CODICI = re.compile(r"\033\[([\d;]*)m|\033\]8;;(.*?)\033\\")
 
 
@@ -73,20 +102,44 @@ def in_html(testo, scuro):
 class Elenco(QAbstractListModel):
     def __init__(self, righe):
         super().__init__()
-        self.tutte, self.viste = righe, righe
+        self.tutte, self.viste, self.segnate = righe, righe, {}
 
     def rowCount(self, _=None):
         return len(self.viste)
 
     def data(self, i, ruolo):
         if ruolo in (Qt.DisplayRole, Qt.ToolTipRole):
-            return self.viste[i.row()]["testo"]
+            r = self.viste[i.row()]
+            return ("★ " if r["k"] in self.segnate else "") + r["testo"]
 
     def filtra(self, parole):
         self.beginResetModel()
         # «^Quercus» = comincia così, come in fzf
         self.viste = [r for r in self.tutte if all(r["cerca"].startswith(p[1:]) if p[0] == "^" else p in r["cerca"] for p in parole)]
         self.endResetModel()
+
+
+TASTI = """
+Invio: apre la pagina nel browser
+Alt-← →: altre foto
+Ctrl-D: segna o toglie il segno a una pianta
+Ctrl-E: vede insieme le piante segnate
+
+Ctrl-G: tutte le specie del genere
+Ctrl-S: tutte le specie della famiglia
+Ctrl-F: torna alla ricerca
+Esc: svuota la ricerca, poi chiude
+"""
+
+
+class Miniature(QListWidget):
+    """La striscia delle foto; il clic ne sceglie una."""
+    def __init__(self):
+        super().__init__(flow=QListView.LeftToRight, viewMode=QListView.IconMode, movement=QListView.Static, wrapping=False,
+                         horizontalScrollMode=QListView.ScrollPerPixel, verticalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
+        self.setIconSize(QSize(72, 72))
+        self.setGridSize(QSize(82, 82))
+        self.setFixedHeight(104)
 
 
 class Foto(QLabel):
@@ -99,7 +152,7 @@ class Foto(QLabel):
 
     def mostra(self, file):
         self.originale = QPixmap(file) if file else None
-        self.setText("" if file else "nessuna foto")
+        self.setText("" if file else T("nessuna foto"))
         self.adatta()
 
     def adatta(self):
@@ -114,14 +167,15 @@ class Foto(QLabel):
 
 
 class Finestra(QWidget):
-    foto_pronta = Signal(str, str)
+    galleria_pronta = Signal(int, list)
+    foto_pronta = Signal(int, int, str)
+    miniatura_pronta = Signal(int, int, str)
 
     def __init__(self, programma, opzioni):
         super().__init__()
         self.programma, self.nome = programma, os.path.basename(programma)
         caricatore = SourceFileLoader("programma", programma)
         self.modulo = importlib.util.module_from_spec(importlib.util.spec_from_loader("programma", caricatore))
-        sys.dont_write_bytecode = True
         caricatore.exec_module(self.modulo)
         r = subprocess.run([programma, "--righe", *opzioni], capture_output=True, text=True)
         if r.returncode:
@@ -134,15 +188,33 @@ class Finestra(QWidget):
             elif len(campi) == 4:
                 testo = CODICI.sub("", campi[1])
                 righe.append({"k": campi[0], "testo": testo, "cerca": testo.lstrip("☠+ ").lower(), "genere": campi[2], "famiglia": campi[3]})
-        self.dati = self.modulo.carica("base.json") if self.nome == "flora" else self.modulo.carica()
+        self.dati, self.foto_note = self.modulo.dati(), []
         self.k, self.processo, self.attesi = None, None, {}
 
         self.setWindowTitle(self.nome.capitalize())
-        self.resize(1180, 820)
-        self.cerca = QLineEdit(placeholderText="Nome, genere o famiglia…", clearButtonEnabled=True)
+        self.resize(1240, 900)
+        self.cerca = QLineEdit(placeholderText=T("Nome, genere o famiglia…"), clearButtonEnabled=True)
         self.conto = QLabel()
         self.modello, self.lista = Elenco(righe), QListView(uniformItemSizes=True, horizontalScrollBarPolicy=Qt.ScrollBarAlwaysOff)
         self.lista.setModel(self.modello)
+        self.miniature, self.didascalia = Miniature(), QLabel(wordWrap=True)
+        self.didascalia.setEnabled(False)
+        self.lingua = QComboBox(toolTip=T("Lingua"))
+        for x, nome in LINGUE.items():
+            self.lingua.addItem(nome, x)
+        self.lingua.setCurrentIndex(list(LINGUE).index(LINGUA))
+        self.lingua.activated.connect(self.cambia_lingua)
+        self.opzioni, self.turno, self.testo, self.aiuto = opzioni, 0, "", False
+        self.del_genere = QPushButton(T("Foto del genere"), checkable=True, autoDefault=False)
+        self.del_genere.setToolTip(T("Una foto per ogni specie del genere; doppio clic su una miniatura per aprirne la scheda"))
+        self.del_genere.toggled.connect(self.carica_foto)
+        self.miniature.itemDoubleClicked.connect(self.apri_specie)
+        self.segna = QPushButton(T("☆ Segna"), autoDefault=False)
+        self.segna.setToolTip(T("Segna la pianta, per vederla insieme alle altre (Ctrl-D)"))
+        self.segna.clicked.connect(self.cambia_segno)
+        self.insieme = QPushButton(checkable=True, autoDefault=False, visible=False)
+        self.insieme.setToolTip(T("Le piante segnate una accanto all'altra (Ctrl-E)"))
+        self.insieme.toggled.connect(self.vedi_insieme)
         self.foto, self.scheda = Foto(), QTextBrowser(openExternalLinks=True)
         mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         self.scheda.setFont(mono)
@@ -152,7 +224,7 @@ class Finestra(QWidget):
                             (self.famiglia, lambda: self.gruppo("famiglia"), "Tutte le specie della famiglia (Ctrl-S)"),
                             (self.pagina, self.apri, "Apre la pagina nel browser")):
             b.clicked.connect(f)
-            b.setToolTip(aiuto)
+            b.setToolTip(T(aiuto))
 
         sinistra, destra, tasti = QWidget(), QWidget(), QHBoxLayout()
         v = QVBoxLayout(sinistra)
@@ -160,13 +232,28 @@ class Finestra(QWidget):
             v.addWidget(w)
         for b in (self.genere, self.famiglia, self.pagina):
             tasti.addWidget(b)
+        tasti.addWidget(self.del_genere)
+        if self.nome == "flora":
+            tasti.addWidget(self.segna)
+            tasti.addWidget(self.insieme)
         tasti.addStretch()
+        tasti.addWidget(self.lingua)
+        domanda = QPushButton("?", autoDefault=False, clicked=self.guida)
+        domanda.setToolTip(T("Tasti"))
+        domanda.setFixedWidth(32)
+        tasti.addWidget(domanda)
         v = QVBoxLayout(destra)
         v.addLayout(tasti)
         colonna = QSplitter(Qt.Vertical)
-        colonna.addWidget(self.foto)
+        riquadro = QWidget()
+        q = QVBoxLayout(riquadro)
+        q.setContentsMargins(0, 0, 0, 0)
+        q.addWidget(self.foto, 1)
+        q.addWidget(self.didascalia)
+        q.addWidget(self.miniature)
+        colonna.addWidget(riquadro)
         colonna.addWidget(self.scheda)
-        colonna.setSizes([330, 470])
+        colonna.setSizes([440, 420])
         v.addWidget(colonna)
         diviso = QSplitter()
         diviso.addWidget(sinistra)
@@ -180,10 +267,14 @@ class Finestra(QWidget):
         self.lista.selectionModel().currentChanged.connect(lambda *_: self.pausa.start())
         self.lista.doubleClicked.connect(self.apri)
         self.cerca.returnPressed.connect(self.apri)
+        self.galleria_pronta.connect(self.mostra_galleria)
         self.foto_pronta.connect(self.mostra_foto)
+        self.miniatura_pronta.connect(self.mostra_miniatura)
+        self.miniature.currentRowChanged.connect(self.scegli_foto)
         self.cerca.installEventFilter(self)
         for t, f in (("Ctrl+F", self.torna), ("Ctrl+G", lambda: self.gruppo("genere")), ("Ctrl+S", lambda: self.gruppo("famiglia")),
-                     ("Escape", self.esci)):
+                     ("Ctrl+D", self.cambia_segno), ("Ctrl+E", lambda: self.modello.segnate and self.insieme.toggle()),
+                     ("Alt+Right", lambda: self.scorri(1)), ("Alt+Left", lambda: self.scorri(-1)), ("Escape", self.esci)):
             QShortcut(QKeySequence(t), self, f)
         self.filtra("")
 
@@ -192,7 +283,22 @@ class Finestra(QWidget):
         if e.type() == e.Type.KeyPress and e.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
             QApplication.sendEvent(self.lista, e)
             return True
+        if e.type() == e.Type.KeyPress and e.text() == "?":
+            self.guida()
+            return True
         return super().eventFilter(chi, e)
+
+    def guida(self):
+        """I tasti, al posto della scheda; tornano nascosti scegliendo un'altra specie o premendo di nuovo «?»."""
+        if self.aiuto:
+            self.aiuto = False
+            return self.mostra(self.testo)
+        testo = io.StringIO()
+        with contextlib.redirect_stdout(testo):
+            stampa_tasti(TASTI if self.nome == "flora" else re.sub(r"Ctrl-[DE]: .*\n", "", TASTI))
+        prima = self.testo
+        self.mostra(testo.getvalue())
+        self.testo, self.aiuto = prima, True
 
     def torna(self):
         self.cerca.setFocus()
@@ -207,7 +313,7 @@ class Finestra(QWidget):
     def filtra(self, testo):
         self.modello.filtra([p for p in testo.lower().split() if p != "^"])
         n = self.modello.rowCount()
-        self.conto.setText(f"{n} specie" if n else "Nessuna specie trovata")
+        self.conto.setText(f"{n} {T('specie')}" if n else T("Nessuna specie trovata"))
         for b in (self.genere, self.famiglia, self.pagina):
             b.setEnabled(bool(n))
         if n:
@@ -230,16 +336,42 @@ class Finestra(QWidget):
         r = self.scelta()
         if not r or r["k"] == self.k:
             return
+        if self.insieme.isChecked():                           # si sceglie un'altra pianta: si torna alla scheda
+            self.insieme.blockSignals(True)
+            self.insieme.setChecked(False)
+            self.insieme.blockSignals(False)
         self.k = k = r["k"]
+        self.segna.setText(T("★ Segnata" if k in self.modello.segnate else "☆ Segna"))
         for b, campo in ((self.genere, "genere"), (self.famiglia, "famiglia")):
             b.setText(r[campo])
             b.setVisible(bool(r[campo]))
-        self.foto.mostra(None)
-        s = self.dati["specie"][int(k)]
-        nome = (self.dati["foto"].get(k) or [None])[0] if self.nome == "flora" else s["f"]
-        if nome:
-            self.foto.setText("carico la foto…")
-            QThreadPool.globalInstance().start(lambda: self.foto_pronta.emit(k, self.modulo.foto(nome, 1280) or ""))
+        self.carica_foto()
+        self.chiedi("--scheda", k)
+
+    def cambia_segno(self):
+        r, segnate = self.scelta(), self.modello.segnate
+        if not r or self.nome != "flora":
+            return
+        if r["k"] in segnate:
+            del segnate[r["k"]]
+        else:
+            segnate[r["k"]] = True
+        self.segna.setText(T("★ Segnata" if r["k"] in segnate else "☆ Segna"))
+        self.insieme.setText(f"{T('Vedi insieme')} ({len(segnate)})")
+        self.insieme.setVisible(bool(segnate))
+        self.lista.viewport().update()
+        if self.insieme.isChecked():
+            self.insieme.setChecked(bool(segnate)) if not segnate else self.vedi_insieme(True)
+
+    def vedi_insieme(self, acceso):
+        if not acceso:
+            self.k = None
+            return self.carica()
+        self.carica_foto()
+        self.chiedi("--insieme", *self.modello.segnate)
+
+    def chiedi(self, *domanda):
+        """Il testo della scheda, dal programma del terminale."""
         if self.processo:
             self.processo.finished.disconnect()
             self.processo.kill()
@@ -248,15 +380,85 @@ class Finestra(QWidget):
         self.ambiente.insert("SENZA_FOTO", "1")
         p.setProcessEnvironment(self.ambiente)
         p.finished.connect(lambda *_: self.mostra(bytes(p.readAllStandardOutput()).decode("utf-8", "replace")))
-        p.start(self.programma, ["--scheda", k])
+        p.start(self.programma, list(domanda))
 
     def mostra(self, testo):
+        self.testo, self.aiuto = testo, False
         scuro = self.palette().window().color().lightness() < 128
         self.scheda.setHtml(f'<div style="white-space:pre-wrap">{in_html(testo, scuro)}</div>')
 
-    def mostra_foto(self, k, file):
-        if k == self.k:
+    def carica_foto(self):
+        if not self.k:
+            return
+        self.foto_note = []
+        self.miniature.clear()
+        self.didascalia.clear()
+        self.foto.mostra(None)
+        self.foto.setText(T("carico le foto…"))
+        self.turno += 1                                        # le risposte dei turni passati si scartano
+        turno, k = self.turno, self.k
+        s = self.dati["specie"][int(k)]
+        if self.nome == "flora":
+            ph = self.dati["foto"].get(k)
+            chiesta = (s[0], ph and ph[0], ph and f"{ph[1] or 'Wikimedia Commons'} ({ph[2]})")
+        else:
+            chiesta = (s["s"], s["f"], None, True)
+        if self.insieme.isChecked():
+            segnate = list(self.modello.segnate)
+            cerca = lambda: self.modulo.foto_insieme(self.dati, segnate)
+        else:
+            cerca = (lambda: galleria_genere(chiesta[0].split()[0])) if self.del_genere.isChecked() else (lambda: galleria(*chiesta))
+        QThreadPool.globalInstance().start(lambda: self.galleria_pronta.emit(turno, cerca()), 1)
+
+    def apri_specie(self, voce):
+        """Doppio clic su una miniatura del genere: va alla scheda di quella specie, se è in elenco."""
+        latino = self.foto_note[self.miniature.row(voce)][1].split(" · ")[0]
+        if (self.del_genere.isChecked() or self.insieme.isChecked()) and any((s[0] if self.nome == "flora" else s["s"]) == latino for s in self.dati["specie"]):
+            self.del_genere.setChecked(False)
+            self.cerca.setText(latino)
+
+    def mostra_galleria(self, k, foto):
+        if k != self.turno:
+            return
+        self.foto_note = foto
+        if not foto:
+            self.foto.setText(T("nessuna foto"))
+        self.miniature.setVisible(len(foto) > 1)
+        for i, (indirizzo, chi) in enumerate(foto):
+            voce = QListWidgetItem()
+            voce.setToolTip(chi)
+            self.miniature.addItem(voce)
+            QThreadPool.globalInstance().start(lambda i=i, x=indirizzo: k == self.turno and self.miniatura_pronta.emit(k, i, immagine(x, "piccola") or ""))
+        if foto:
+            self.miniature.setCurrentRow(0)
+
+    def mostra_miniatura(self, k, i, file):
+        if k == self.turno and file and (voce := self.miniature.item(i)):
+            voce.setIcon(QIcon(QPixmap(file).scaled(144, 144, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation).copy(0, 0, 144, 144)))
+
+    def scegli_foto(self, i):
+        if 0 <= i < len(self.foto_note):
+            k, (indirizzo, chi) = self.turno, self.foto_note[i]
+            self.didascalia.setText(f"{i + 1}/{len(self.foto_note)} · {chi}")
+            QThreadPool.globalInstance().start(lambda: self.foto_pronta.emit(k, i, immagine(indirizzo, "grande") or ""), 1)
+
+    def mostra_foto(self, k, i, file):
+        if k == self.turno and i == self.miniature.currentRow():
             self.foto.mostra(file)
+
+    def scorri(self, passo):
+        if n := len(self.foto_note):
+            self.miniature.setCurrentRow((self.miniature.currentRow() + passo) % n)
+
+    def cambia_lingua(self, i):
+        """La scelta vale anche per il terminale; la finestra riparte nella lingua nuova."""
+        if (x := self.lingua.itemData(i)) == LINGUA:
+            return
+        os.makedirs(os.path.dirname(SCELTA_LINGUA), exist_ok=True)
+        with open(SCELTA_LINGUA, "w") as f:
+            f.write(x)
+        os.environ.pop("SCHEDE_LINGUA", None)
+        os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), self.programma, *self.opzioni])
 
 
 if __name__ == "__main__":
